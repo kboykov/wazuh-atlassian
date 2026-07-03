@@ -1,0 +1,7 @@
+# never commit real secrets or runtime state
+atlassian-events.env
+*-state.json
+atlassian-event-actions.json
+atlassian-events.json
+__pycache__/
+*.pyc

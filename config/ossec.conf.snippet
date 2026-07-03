@@ -1,0 +1,24 @@
+<!--
+  Add these two blocks to /var/ossec/etc/ossec.conf, inside <ossec_config>.
+  The <wodle name="command"> runs the poller on a schedule; the <localfile>
+  ingests the JSON lines it writes.
+
+  IMPORTANT: edit ossec.conf with sed or an editor that preserves ownership
+  (wazuh:wazuh). Some tools rewrite it as root:root, after which analysisd
+  (running as the wazuh user) can no longer read it and fails with error 1226.
+-->
+
+<wodle name="command">
+  <disabled>no</disabled>
+  <tag>atlassian-events</tag>
+  <command>/var/ossec/integrations/atlassian_events.py</command>
+  <interval>1m</interval>
+  <ignore_output>yes</ignore_output>
+  <run_on_start>yes</run_on_start>
+  <timeout>90</timeout>
+</wodle>
+
+<localfile>
+  <log_format>json</log_format>
+  <location>/var/ossec/logs/atlassian/atlassian-events.json</location>
+</localfile>

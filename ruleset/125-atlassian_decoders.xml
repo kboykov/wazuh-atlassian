@@ -1,0 +1,9 @@
+<!--
+  Atlassian Organizations "Events" API decoder
+  Consumes the flat atl_* JSON records emitted by
+  /var/ossec/integrations/atlassian_events.py
+-->
+<decoder name="atlassian-json">
+  <prematch>"atl_integration":"atlassian"</prematch>
+  <plugin_decoder>JSON_Decoder</plugin_decoder>
+</decoder>

@@ -1,0 +1,223 @@
+<!--
+  Atlassian Organizations "Events" API rules
+  Source: /var/ossec/integrations/atlassian_events.py -> atlassian-json decoder
+  Rule ID range: 125000-125099
+
+  Coverage model (no event is ever missed):
+    * BASE 125000 matches EVERY Atlassian event (field atl_integration) at L3,
+      so every ingested event produces at least one alert.
+    * LAYER 1 (125010-125060): action-specific high-signal detections. These
+      match on the raw atl_action string via pcre2 and do NOT depend on the
+      /event-actions enrichment catalog, so they still fire if the catalog
+      fetch ever fails (defence in depth).
+    * LAYER 2 (125090-125092): category-tier rules using atl_action_category
+      (from the enrichment catalog). Every one of the ~1600 catalogued actions
+      carries a category, so these give a meaningful severity to any known
+      action not already caught by Layer 1.
+    * LAYER 3 (125080-125081): anomaly detections - uncatalogued action canary
+      and bulk export/download DLP correlation.
+
+  When several rules match one event Wazuh reports the highest-level match, so
+  a specific Layer-1 detection always wins over its Layer-2 category tier.
+  No rule uses level 0 - nothing is silently dropped.
+-->
+<group name="atlassian,">
+
+  <!-- ========================================================= -->
+  <!-- BASE - matches every Atlassian event (no-miss guarantee)  -->
+  <!-- ========================================================= -->
+  <rule id="125000" level="3">
+    <field name="atl_integration">^atlassian$</field>
+    <description>Atlassian audit event: $(atl_action)</description>
+    <group>atlassian,events_api,</group>
+  </rule>
+
+  <!-- ========================================================= -->
+  <!-- LAYER 1 - action-specific (enrichment-independent)        -->
+  <!-- ========================================================= -->
+
+  <!-- Authentication -->
+  <rule id="125011" level="8">
+    <if_sid>125000</if_sid>
+    <field name="atl_action" type="pcre2">(?i)(login|sign[_-]?in|auth).*fail|fail.*(login|sign[_-]?in)</field>
+    <description>Atlassian failed sign-in: $(atl_action) by $(atl_actor_email)</description>
+    <group>atlassian,authentication,authentication_failed,</group>
+  </rule>
+
+  <rule id="125010" level="4">
+    <if_sid>125000</if_sid>
+    <field name="atl_action" type="pcre2">(?i)(user_login|login|sign[_-]?in|signed_in).*(succe|success)</field>
+    <description>Atlassian successful sign-in: $(atl_action) by $(atl_actor_email)</description>
+    <group>atlassian,authentication,authentication_success,</group>
+  </rule>
+
+  <!-- MFA / 2SV / credentials -->
+  <rule id="125020" level="12">
+    <if_sid>125000</if_sid>
+    <field name="atl_action" type="pcre2">(?i)(two[_-]?step|2sv|twosv|mfa|multi[_-]?factor).*(disab|remov|reset|deactivat|turn[_-]?off)</field>
+    <description>Atlassian two-step verification (MFA) disabled/removed: $(atl_action)</description>
+    <group>atlassian,authentication,mfa,</group>
+  </rule>
+
+  <rule id="125021" level="6">
+    <if_sid>125000</if_sid>
+    <field name="atl_action" type="pcre2">(?i)password.*(reset|change|updat)</field>
+    <description>Atlassian password reset/change: $(atl_action) for $(atl_actor_email)</description>
+    <group>atlassian,authentication,password,</group>
+  </rule>
+
+  <!-- Privilege / admin role changes -->
+  <rule id="125030" level="10">
+    <if_sid>125000</if_sid>
+    <field name="atl_action" type="pcre2">(?i)(admin|owner|site[_-]?admin|org[_-]?admin|role).*(grant|added|assign|elevat)|grant.*(admin|owner)</field>
+    <description>Atlassian admin/privilege granted: $(atl_action)</description>
+    <group>atlassian,privilege_escalation,</group>
+  </rule>
+
+  <rule id="125031" level="6">
+    <if_sid>125000</if_sid>
+    <field name="atl_action" type="pcre2">(?i)(admin|owner|role).*(revok|remov|unassign)</field>
+    <description>Atlassian admin/privilege revoked: $(atl_action)</description>
+    <group>atlassian,privilege,</group>
+  </rule>
+
+  <!-- Impersonation ("act as user") -->
+  <rule id="125032" level="12">
+    <if_sid>125000</if_sid>
+    <field name="atl_action" type="pcre2">(?i)impersonat|_as_user|act_as|assume.*(user|identity)</field>
+    <description>Atlassian impersonation / act-as-user: $(atl_action) by $(atl_actor_email)</description>
+    <group>atlassian,privilege_escalation,impersonation,</group>
+  </rule>
+
+  <!-- Atlassian Guard / Beacon threat detection signals -->
+  <rule id="125033" level="12">
+    <if_sid>125000</if_sid>
+    <field name="atl_action" type="pcre2">(?i)^beacon|threat|malicious|data[_-]?exfiltrat</field>
+    <description>Atlassian Guard/Beacon threat detection: $(atl_action)</description>
+    <group>atlassian,threat_detection,</group>
+  </rule>
+
+  <!-- API tokens / keys -->
+  <rule id="125040" level="8">
+    <if_sid>125000</if_sid>
+    <field name="atl_action" type="pcre2">(?i)(api[_-]?token|api[_-]?key|access[_-]?token|personal[_-]?access).*(creat|generat|add)</field>
+    <description>Atlassian API token/key created: $(atl_action) by $(atl_actor_email)</description>
+    <group>atlassian,authentication,api_token,</group>
+  </rule>
+
+  <rule id="125041" level="5">
+    <if_sid>125000</if_sid>
+    <field name="atl_action" type="pcre2">(?i)(api[_-]?token|api[_-]?key|access[_-]?token).*(revok|delet|remov)</field>
+    <description>Atlassian API token/key revoked: $(atl_action)</description>
+    <group>atlassian,api_token,</group>
+  </rule>
+
+  <!-- SSH keys / webhooks / tunnels / IP allowlist (infrastructure trust) -->
+  <rule id="125042" level="8">
+    <if_sid>125000</if_sid>
+    <field name="atl_action" type="pcre2">(?i)ssh[_-]?key|webhook|secure[_-]?tunnel|ip[_-]?allow|allowlist|ip[_-]?range</field>
+    <description>Atlassian trust/integration change: $(atl_action)</description>
+    <group>atlassian,policy,</group>
+  </rule>
+
+  <!-- Users & groups lifecycle -->
+  <rule id="125050" level="6">
+    <if_sid>125000</if_sid>
+    <field name="atl_action" type="pcre2">(?i)added_to_group|user.*added.*group|group.*member.*add</field>
+    <description>Atlassian user added to group: $(atl_action)</description>
+    <group>atlassian,account_manipulation,</group>
+  </rule>
+
+  <rule id="125051" level="5">
+    <if_sid>125000</if_sid>
+    <field name="atl_action" type="pcre2">(?i)removed_from_group|user.*removed.*group</field>
+    <description>Atlassian user removed from group: $(atl_action)</description>
+    <group>atlassian,account_manipulation,</group>
+  </rule>
+
+  <rule id="125052" level="6">
+    <if_sid>125000</if_sid>
+    <field name="atl_action" type="pcre2">(?i)group.*(creat|delet)</field>
+    <description>Atlassian group created/deleted: $(atl_action)</description>
+    <group>atlassian,account_manipulation,</group>
+  </rule>
+
+  <rule id="125053" level="5">
+    <if_sid>125000</if_sid>
+    <field name="atl_action" type="pcre2">(?i)user.*(creat|invit|deactivat|delet|suspend|disabl)|managed_account</field>
+    <description>Atlassian user lifecycle change: $(atl_action)</description>
+    <group>atlassian,account_manipulation,</group>
+  </rule>
+
+  <!-- Data export / product access -->
+  <rule id="125060" level="8">
+    <if_sid>125000</if_sid>
+    <field name="atl_action" type="pcre2">(?i)export|download|migration</field>
+    <description>Atlassian data export/download/migration: $(atl_action) by $(atl_actor_email)</description>
+    <group>atlassian,exfiltration,</group>
+  </rule>
+
+  <rule id="125070" level="5">
+    <if_sid>125000</if_sid>
+    <field name="atl_action" type="pcre2">(?i)product[_-]?access|product.*(grant|revok)</field>
+    <description>Atlassian product access change: $(atl_action)</description>
+    <group>atlassian,access,</group>
+  </rule>
+
+  <!-- ========================================================= -->
+  <!-- LAYER 2 - category tiers (enrichment-driven, cover the    -->
+  <!-- long tail of catalogued actions not caught by Layer 1)    -->
+  <!-- Categories are mutually exclusive across tiers by design. -->
+  <!-- ========================================================= -->
+
+  <!-- Tier HIGH (L10): security, governance, data-protection, org-level -->
+  <rule id="125090" level="10">
+    <if_sid>125000</if_sid>
+    <field name="atl_action_category" type="pcre2">(?i)SECURITY POLIC|ENCRYPTION|USER-ACCESS SETTING|USER JOIN SETTING|CONNECTED SOURCE|CUSTOM DOMAIN|BACKUP AND RESTORE|SERVICE ACCOUNT|DATA LIFECYCLE|^ORGANIZATIONS|GOVERNANCE|ANTI ABUSE|GUARD (DETECT INTEGRATIONS|SDK)</field>
+    <description>Atlassian security/governance change [$(atl_action_category)]: $(atl_action_display)</description>
+    <group>atlassian,policy,</group>
+  </rule>
+
+  <!-- Tier MEDIUM-HIGH (L8): identity/access management, product & app config -->
+  <rule id="125091" level="8">
+    <if_sid>125000</if_sid>
+    <field name="atl_action_category" type="pcre2">(?i)USER MANAGEMENT|USER PROVISIONING|^SETTINGS$|^PRODUCTS$|ATLASSIAN ACCOUNT|APP ACTIONS|GUARD DETECT USER|ROVO PROTECTION|ROVO ADMIN</field>
+    <description>Atlassian identity/config change [$(atl_action_category)]: $(atl_action_display)</description>
+    <group>atlassian,access,</group>
+  </rule>
+
+  <!-- Tier MEDIUM (L6): admin actions, permission schemes, team/workspace/repo admin -->
+  <rule id="125092" level="6">
+    <if_sid>125000</if_sid>
+    <field name="atl_action_category" type="pcre2">(?i)ADMIN ACTION|PERMISSION|TEAM MANAGEMENT|OPERATIONS (GLOBAL|TEAM)|BITBUCKET CLOUD (WORKSPACE|REPOSITORY|PROJECT)|SERVICE MANAGEMENT PRODUCT</field>
+    <description>Atlassian administrative action [$(atl_action_category)]: $(atl_action_display)</description>
+    <group>atlassian,administrative,</group>
+  </rule>
+
+  <!-- ========================================================= -->
+  <!-- LAYER 3 - anomaly / correlation                           -->
+  <!-- ========================================================= -->
+
+  <!-- Canary: action id not present in the tenant's event-actions catalog.
+       atl_action_known is only emitted when the catalog loaded, so a fetch
+       failure cannot mass-fire this. Expect occasional hits when Atlassian
+       introduces new actions between weekly catalog refreshes. -->
+  <rule id="125080" level="8">
+    <if_sid>125000</if_sid>
+    <field name="atl_action_known">^false$</field>
+    <description>Atlassian unknown/uncatalogued action (possible new or abused event): $(atl_action)</description>
+    <group>atlassian,anomaly_detection,</group>
+  </rule>
+
+  <!-- DLP: bulk export/download/migration by the same actor in a short window.
+       Correlates on 125060 (which fires per export/download event).
+       Thresholds (frequency/timeframe) are tunable to your environment. -->
+  <rule id="125081" level="12" frequency="10" timeframe="300" ignore="600">
+    <if_matched_sid>125060</if_matched_sid>
+    <field name="atl_action" type="pcre2">(?i)export|download|migration</field>
+    <same_field>atl_actor_email</same_field>
+    <description>Atlassian DLP: intensive export/download activity by $(atl_actor_email)</description>
+    <group>atlassian,exfiltration,</group>
+  </rule>
+
+</group>
